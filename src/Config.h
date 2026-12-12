@@ -74,6 +74,11 @@ public:
     // configured base — the "vanilla" recalculation.
     bool IsApplyCostReductions() const;
 
+    // When true, CastHandler writes per-cast bookkeeping (cost overrides,
+    // reserve ticks, magicka drops) to the rotating debug log at debug level
+    // (see Logging.h). Off by default; also toggled from the menu.
+    bool IsVerboseLogging() const;
+
     // --- Mutations (mark dirty -> debounced save) ---
     void SetSpell(std::uint32_t formID, const SpellConfig& cfg);
     void RemoveSpell(std::uint32_t formID);
@@ -84,6 +89,7 @@ public:
     void SetLearnSpells(bool v);
     void SetReserveMana(bool v);
     void SetApplyCostReductions(bool v);
+    void SetVerboseLogging(bool v);
 
     // --- Persistence ---
     bool Load();          // load from disk at startup (returns false if absent)
@@ -105,6 +111,7 @@ private:
     bool m_learnSpells = false;
     bool m_reserveMana = false;
     bool m_applyCostReductions = false;
+    bool m_verboseLogging = false;
     bool m_dirty = false;
     std::chrono::steady_clock::time_point m_dirtyTime{};
 };

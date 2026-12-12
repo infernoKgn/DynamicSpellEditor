@@ -1,22 +1,22 @@
 #include <SKSE/SKSE.h>
 
-#include <windows.h>  // GetAsyncKeyState / VK_* for reset-hotkey polling.
+#include <windows.h>  // GetAsyncKeyState / GetForegroundWindow / VK_* for reset-hotkey polling.
 
 #include "CastHandler.h"
 
 #include "Config.h"
+#include "Logging.h"
 #include "SpellRegistry.h"
 
 #include <fmt/format.h>
+#include <spdlog/spdlog.h>
 
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <fstream>
 #include <string>
 #include <vector>
 #include <unordered_set>
-#include <algorithm>
 
 #include <RE/A/Actor.h>
 #include <RE/A/ActiveEffect.h>
@@ -31,53 +31,12 @@
 #include <RE/Offsets_RTTI.h>
 #include <RE/Offsets_VTABLE.h>
 #include <RE/S/SpellItem.h>
+#include <RE/U/UI.h>
 
 namespace DSE {
 
 namespace {
     constexpr auto kReconcileInterval = std::chrono::milliseconds(500);
-
-    // Debug trace for the reserve-mana mechanic, written to a log file next to
-    // the SKSE logs so the behaviour can be verified from a file instead of
-    // guesswork. Tries the working-directory-relative path first, then falls
-    // back to <dll dir>/../logs so it works regardless of the process CWD.
-    std::ofstream& DebugLogFile()
-    {
-        static std::ofstream file = [] {
-            std::ofstream f("Data/SKSE/logs/DSE_debug.log", std::ios::app);
-            if (f.is_open()) {
-                return f;
-            }
-            wchar_t modulePath[MAX_PATH] = {};
-            if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                   reinterpret_cast<LPCWSTR>(&DebugLogFile),
-                                   reinterpret_cast<HMODULE*>(&modulePath)) &&
-                modulePath[0] != 0) {
-                std::wstring dir(modulePath);
-                const auto slash = dir.find_last_of(L"\\/");
-                if (slash != std::wstring::npos) {
-                    dir.resize(slash);  // .../Data/SKSE/Plugins -> .../Data/SKSE/Plugins
-                    std::ofstream g(dir + L"\\DSE_debug.log", std::ios::app);
-                    if (g.is_open()) {
-                        return g;
-                    }
-                }
-            }
-            return f;
-        }();
-        return file;
-    }
-
-    void DebugLog(const std::string& msg)
-    {
-        auto& file = DebugLogFile();
-        if (!file.is_open()) {
-            return;
-        }
-        file << msg << '\n';
-        file.flush();
-    }
 
     // ---- Exact-cost hook (v1.2.9) ----
     // The game computes a spell's magicka cost as a base (our costOverride) and
@@ -105,7 +64,7 @@ namespace {
         }
         if (!g_costHookFired) {
             g_costHookFired = true;
-            DebugLog("cost hook: AdjustCost fired");
+            spdlog::debug("cost hook: AdjustCost fired");
         }
         // For managed mode-B spells, override the final cost with drainAmount —
         // unless the user opted into the game's own cost reductions (the "vanilla"
@@ -169,7 +128,7 @@ void CastHandler::Tick()
         if (auto* sources = RE::ScriptEventSourceHolder::GetSingleton()) {
             sources->AddEventSink<RE::TESSpellCastEvent>(this);
             m_eventSinkRegistered = true;
-            DebugLog("spell-cast event sink registered");
+            spdlog::info("spell-cast event sink registered");
         }
     }
 
@@ -229,6 +188,28 @@ void CastHandler::PollHotkey()
         return;
     }
     const bool down = IsKeyDown(vk);
+
+    // Gate the action on game state. GetAsyncKeyState reads the physical
+    // keyboard no matter which window has focus, so without this gate a press
+    // would dispel even while another application is in front or a game menu
+    // is open (the menu consumes keys itself; dispelling behind the pause menu
+    // or on the title screen would surprise the player). The plugin's own menu
+    // is an ImGui overlay inside the game window, so it neither counts as a
+    // game menu nor blocks the gate — and capture (handled above) is ungated.
+    const bool gameInFocus =
+        reinterpret_cast<HWND>(GetModuleHandle(nullptr)) == GetForegroundWindow();
+    bool gameMenuOpen = false;
+    if (auto* ui = RE::UI::GetSingleton()) {
+        gameMenuOpen = ui->GameIsPaused() || ui->IsShowingMenus();
+    }
+    if (!gameInFocus || gameMenuOpen) {
+        // Swallow presses that happen while gated and keep the edge detector
+        // synced, so a key held through the gate does not fire the moment the
+        // gate lifts.
+        m_hotkeyWasDown = down;
+        return;
+    }
+
     if (down && !m_hotkeyWasDown) {
         DispelAllSpells();
     }
@@ -245,6 +226,7 @@ void CastHandler::DispelAllSpells()
     // 1) Dispel every spell-derived active effect on the player. Dispel()
     //    removes the effect from the list, so collect the pointers first.
     //    Non-spell effects (diseases, script-applied effects) are left alone.
+    int dispelled = 0;
     if (auto* magicTarget = player->AsMagicTarget()) {
         if (auto* effectList = magicTarget->GetActiveEffectList()) {
             std::vector<RE::ActiveEffect*> effects;
@@ -255,6 +237,7 @@ void CastHandler::DispelAllSpells()
             }
             for (auto* effect : effects) {
                 effect->Dispel(true);
+                ++dispelled;
             }
         }
     }
@@ -262,23 +245,30 @@ void CastHandler::DispelAllSpells()
     // 2) Despawn summoned creatures that are still loaded. Vanilla-style
     //    summons are normally removed by the effect dispel above (the summon
     //    effect's cleanup dismisses its creature); this catches stragglers.
-    //    Collect first, then act вЂ” disabling an actor mutates the process
+    //    Collect first, then act — disabling an actor mutates the process
     //    lists being iterated.
-    auto* processLists = RE::ProcessLists::GetSingleton();
-    if (!processLists) {
-        return;
+    int despawned = 0;
+    if (auto* processLists = RE::ProcessLists::GetSingleton()) {
+        std::vector<RE::Actor*> summons;
+        processLists->ForAllActors([&summons, player](RE::Actor& a_actor) {
+            if (&a_actor != player && !a_actor.IsDead() && a_actor.IsSummoned()) {
+                summons.push_back(&a_actor);
+            }
+            return RE::BSContainer::ForEachResult::kContinue;
+        });
+        for (auto* actor : summons) {
+            if (actor && !actor->IsDisabled()) {
+                actor->Disable();
+                ++despawned;
+            }
+        }
     }
-    std::vector<RE::Actor*> summons;
-    processLists->ForAllActors([&summons, player](RE::Actor& a_actor) {
-        if (&a_actor != player && !a_actor.IsDead() && a_actor.IsSummoned()) {
-            summons.push_back(&a_actor);
-        }
-        return RE::BSContainer::ForEachResult::kContinue;
-    });
-    for (auto* actor : summons) {
-        if (actor && !actor->IsDisabled()) {
-            actor->Disable();
-        }
+
+    // Hotkey results are a lifecycle event: always logged (info level), so a
+    // user report can confirm the reset actually ran and what it removed.
+    if (dispelled > 0 || despawned > 0) {
+        spdlog::info("reset hotkey: dispelled {} effect(s), despawned {} summon(s)",
+                     dispelled, despawned);
     }
 }
 
@@ -369,8 +359,8 @@ void CastHandler::SyncSpellCosts()
                 const std::int32_t oldCost = spell->data.costOverride;
                 spell->data.costOverride = desiredCost;
                 spell->data.flags.set(RE::SpellItem::SpellFlag::kCostOverride);
-                DebugLog(fmt::format("cost override set: spell={:08X} cost {} -> {}",
-                                     info.formID, oldCost, desiredCost));
+                spdlog::debug(fmt::format("cost override set: spell={:08X} cost {} -> {}",
+                                          info.formID, oldCost, desiredCost));
             }
         } else {
             // No longer managed (disabled, switched to standard mode or removed
@@ -379,8 +369,8 @@ void CastHandler::SyncSpellCosts()
             if (it != m_costSnapshots.end()) {
                 spell->data.costOverride = it->second.originalCost;
                 spell->data.flags = static_cast<RE::SpellItem::SpellFlag>(it->second.originalFlags);
-                DebugLog(fmt::format("cost override restored: spell={:08X} cost={}",
-                                     info.formID, it->second.originalCost));
+                spdlog::debug(fmt::format("cost override restored: spell={:08X} cost={}",
+                                          info.formID, it->second.originalCost));
                 m_costSnapshots.erase(it);
             }
         }
@@ -399,8 +389,8 @@ void CastHandler::UpdateReserve()
         if (auto* watcherOwner = watcherPlayer->AsActorValueOwner()) {
             const float watcherCurrent = watcherOwner->GetActorValue(RE::ActorValue::kMagicka);
             if (m_lastMagicka > 0.0f && watcherCurrent < m_lastMagicka - 1.0f) {
-                DebugLog(fmt::format("magicka drop: {:.1f} -> {:.1f} (delta {:.1f})",
-                                     m_lastMagicka, watcherCurrent, watcherCurrent - m_lastMagicka));
+                spdlog::debug(fmt::format("magicka drop: {:.1f} -> {:.1f} (delta {:.1f})",
+                                          m_lastMagicka, watcherCurrent, watcherCurrent - m_lastMagicka));
             }
             m_lastMagicka = watcherCurrent;
         }
@@ -465,8 +455,8 @@ void CastHandler::UpdateReserve()
         m_lastReserveLog = nowReserve;
         const float pMax = avOwner->GetPermanentActorValue(RE::ActorValue::kMagicka);
         const float cur = avOwner->GetActorValue(RE::ActorValue::kMagicka);
-        DebugLog(fmt::format("reserve tick: reserved={:.1f} permMax={:.1f} cap={:.1f} magicka={:.1f}",
-                             reserved, pMax, pMax - reserved, cur));
+        spdlog::debug(fmt::format("reserve tick: reserved={:.1f} permMax={:.1f} cap={:.1f} magicka={:.1f}",
+                                  reserved, pMax, pMax - reserved, cur));
     }
 
     if (reserved <= 0.0f || !avOwner) {
@@ -485,7 +475,7 @@ void CastHandler::UpdateReserve()
     // clamp lowered the max -> lower cap -> current above cap again -> clamp
     // again). Instead the clamp goes through the game's own damage path
     // (RestoreActorValue(kDamage, ...)), which only lowers the current value —
-    // the exact same mechanism the cast charge uses (ChargeManagedCast).
+    // the same damage path the game itself uses when charging a cast.
     // GetPermanentActorValue is the stable base maximum and is untouched by
     // that bug, so the cap can never drift downward.
     //
@@ -505,8 +495,8 @@ void CastHandler::UpdateReserve()
         avOwner->RestoreActorValue(
             RE::ACTOR_VALUE_MODIFIER::kDamage, RE::ActorValue::kMagicka, -excess);
         if (excess >= 1.0f) {
-            DebugLog(fmt::format("reserve clamp: magicka {:.1f} -> {:.1f} (cap {:.1f}, reserved {:.1f})",
-                                 current, current - excess, cap, reserved));
+            spdlog::debug(fmt::format("reserve clamp: magicka {:.1f} -> {:.1f} (cap {:.1f}, reserved {:.1f})",
+                                      current, current - excess, cap, reserved));
         }
     }
 }
@@ -519,17 +509,19 @@ RE::BSEventNotifyControl CastHandler::ProcessEvent(
         return RE::BSEventNotifyControl::kContinue;
     }
 
-    // Diagnostic: note that the game raised a spell-cast event for a spell the
-    // plugin manages, so the log can tell "event fired but caster was not the
-    // player" apart from "event never fired at all".
+    // Verbose-level diagnostic: note that the game raised a spell-cast event
+    // for a managed spell, so the log can tell "event fired but caster was not
+    // the player" apart from "event never fired at all". The plugin does not
+    // charge here — the cost override written in SyncSpellCosts makes the game
+    // charge natively — so this is pure troubleshooting data.
     SpellConfig probe;
     if (Config::GetSingleton()->Find(a_event->spell, probe) && probe.enabled) {
-        std::string casterStr = "null";
+        std::uint32_t casterFormID = 0;
         if (const auto* caster = a_event->object.get()) {
-            casterStr = fmt::format("{:08X}", static_cast<std::uint32_t>(caster->GetFormID()));
+            casterFormID = static_cast<std::uint32_t>(caster->GetFormID());
         }
-        DebugLog(fmt::format("spell-cast event: spell={:08X} caster={}",
-                             static_cast<std::uint32_t>(a_event->spell), casterStr));
+        spdlog::debug("spell-cast event: spell={:08X} caster={:08X}",
+                      static_cast<std::uint32_t>(a_event->spell), casterFormID);
     }
 
     // Only charge for the player's own casts. The event's object is the caster;
@@ -546,63 +538,6 @@ RE::BSEventNotifyControl CastHandler::ProcessEvent(
     return RE::BSEventNotifyControl::kContinue;
 }
 
-bool CastHandler::ChargeManagedCast(std::uint32_t a_formID)
-{
-    auto* config = Config::GetSingleton();
-    SpellConfig cfg;
-    if (!config->Find(a_formID, cfg) || !cfg.enabled || cfg.mode != SpellMode::kDrain) {
-        return false;
-    }
-    if (cfg.drainAmount <= 0.0f) {
-        return false;
-    }
-
-    // Debounce: the game can raise the cast event more than once for a single
-    // cast. Ignore a repeat of the same spell within a short window so one
-    // cast charges exactly once.
-    const auto nowCharge = std::chrono::steady_clock::now();
-    auto lastIt = m_lastChargeTime.find(a_formID);
-    if (lastIt != m_lastChargeTime.end() &&
-        nowCharge - lastIt->second < std::chrono::milliseconds(500)) {
-        DebugLog(fmt::format("cast charge: spell={:08X} skipped (debounced repeat)", a_formID));
-        return false;
-    }
-    m_lastChargeTime[a_formID] = nowCharge;
-
-    auto* player = RE::PlayerCharacter::GetSingleton();
-    if (!player) {
-        return false;
-    }
-    auto* avOwner = player->AsActorValueOwner();
-    if (!avOwner) {
-        return false;
-    }
-
-    const float before = avOwner->GetActorValue(RE::ActorValue::kMagicka);
-
-    // Never drive magicka below zero: if the cast got through with less than
-    // the configured cost (e.g. the affordability check let it slide), deduct
-    // only what is actually available.
-    const float drain = std::min(cfg.drainAmount, std::max(before, 0.0f));
-    if (drain <= 0.0f) {
-        DebugLog(fmt::format("cast charge: spell={:08X} skipped, magicka already at {:.1f}",
-                             a_formID, before));
-        return false;
-    }
-
-    // Deduct through the game's damage path. RestoreActorValue with the
-    // kDamage modifier is how the game reduces an actor value; unlike
-    // ModActorValue it does not attach a persistent modifier that would lower
-    // the permanent magicka maximum (the old clamp bug).
-    avOwner->RestoreActorValue(
-        RE::ACTOR_VALUE_MODIFIER::kDamage, RE::ActorValue::kMagicka, -drain);
-
-    const float after = avOwner->GetActorValue(RE::ActorValue::kMagicka);
-    DebugLog(fmt::format("cast charge: spell={:08X} drain={:.1f} magicka {:.1f} -> {:.1f}",
-                         a_formID, drain, before, after));
-    return true;
-}
-
 void InstallSpellCostHook()
 {
     if (g_origAdjustCostAddr) {
@@ -613,9 +548,39 @@ void InstallSpellCostHook()
     // MagicItem virtual and MagicItem is the primary base, so it lives in the
     // primary vtable (VTABLE[0]) at slot 0x63 (see SpellItem.h).
     REL::Relocation<std::uintptr_t> vtable(RE::SpellItem::VTABLE[0]);
+    const std::uintptr_t orig = vtable.get();
+
+    // Sanity check before overwriting the slot: the resolved function must be a
+    // valid address inside the game module. The address library already
+    // guarantees the game version (a mismatch terminates the process at startup),
+    // but if the slot ever resolved to garbage, installing the hook would crash
+    // on the first cast — skip the hook and log loudly instead. The module size
+    // is read from the module's own PE headers (winnt.h is always available, so
+    // this needs no extra library, unlike Psapi's GetModuleInformation).
+    const auto* gameModule = reinterpret_cast<const std::uint8_t*>(GetModuleHandle(nullptr));
+    std::uintptr_t moduleEnd = 0;
+    bool moduleValid = false;
+    if (gameModule != nullptr) {
+        const auto* dosHeader = reinterpret_cast<const IMAGE_DOS_HEADER*>(gameModule);
+        if (dosHeader->e_magic == IMAGE_DOS_SIGNATURE) {
+            const auto* ntHeaders =
+                reinterpret_cast<const IMAGE_NT_HEADERS64*>(gameModule + dosHeader->e_lfanew);
+            if (ntHeaders->Signature == IMAGE_NT_SIGNATURE) {
+                moduleEnd = reinterpret_cast<std::uintptr_t>(gameModule) +
+                            ntHeaders->OptionalHeader.SizeOfImage;
+                moduleValid = true;
+            }
+        }
+    }
+    if (!moduleValid || orig < reinterpret_cast<std::uintptr_t>(gameModule) || orig >= moduleEnd) {
+        spdlog::error("cost hook NOT installed: vtable slot 0x63 resolves outside the game module (orig={:#x})",
+                      orig);
+        return;
+    }
+
     g_origAdjustCostAddr =
         vtable.write_vfunc(0x63, reinterpret_cast<std::uintptr_t>(&HookedAdjustCost));
-    DebugLog(fmt::format("cost hook installed: slot=0x63 orig={:#x}", g_origAdjustCostAddr));
+    spdlog::info("cost hook installed: slot=0x63 orig={:#x}", g_origAdjustCostAddr);
 }
 
 }  // namespace DSE

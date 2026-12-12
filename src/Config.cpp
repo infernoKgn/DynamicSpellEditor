@@ -206,6 +206,22 @@ void Config::SetApplyCostReductions(bool v)
     }
 }
 
+bool Config::IsVerboseLogging() const
+{
+    std::lock_guard lock(m_mutex);
+    return m_verboseLogging;
+}
+
+void Config::SetVerboseLogging(bool v)
+{
+    {
+        std::lock_guard lock(m_mutex);
+        m_verboseLogging = v;
+        m_dirty = true;
+        m_dirtyTime = std::chrono::steady_clock::now();
+    }
+}
+
 void Config::MarkDirty()
 {
     std::lock_guard lock(m_mutex);
@@ -237,6 +253,7 @@ bool Config::Load()
         m_learnSpells = j.value("learnSpells", false);
         m_reserveMana = j.value("reserveMana", false);
         m_applyCostReductions = j.value("applyCostReductions", false);
+        m_verboseLogging = j.value("verboseLogging", false);
 
         if (j.contains("spells") && j["spells"].is_object()) {
             for (auto& [key, value] : j["spells"].items()) {
@@ -267,6 +284,7 @@ bool Config::Load()
         m_learnSpells = false;
         m_reserveMana = false;
         m_applyCostReductions = false;
+        m_verboseLogging = false;
         return false;
     }
 }
@@ -307,6 +325,7 @@ void Config::SaveImpl()
     j["learnSpells"] = m_learnSpells;
     j["reserveMana"] = m_reserveMana;
     j["applyCostReductions"] = m_applyCostReductions;
+    j["verboseLogging"] = m_verboseLogging;
 
 
     auto& spellsJson = j["spells"];

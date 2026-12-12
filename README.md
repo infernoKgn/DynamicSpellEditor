@@ -50,7 +50,7 @@ SKSE-плагин для **Skyrim Special Edition / Anniversary Edition**, по�
 | Компонент | Версия | Зачем нужен |
 |-----------|--------|-------------|
 | **Skyrim SE/AE** | 1.6.640, 1.6.1130, 1.6.1132, 1.6.1170 или 1.6.1179 | Поддерживаемые runtime-версии игры |
-| **SKSE64** | актуальная для вашей версии игры | Загрузчик плагинов (`skse64_loader`) |
+| **SKSE64** | 2.2.3 или новее, актуальная для вашей версии игры | Загрузчик плагинов (`skse64_loader`); более старую версию плагин отклонит при загрузке |
 | **Address Library (versionlib)** | под вашу версию игры | База адресов для CommonLibSSE; без `versionlib-*.bin` игра закроется при запуске SKSE |
 | **SKSE Menu Framework** | последняя | Внутриигровое меню настроек. Без него плагин работает, но меню не появится |
 
@@ -131,7 +131,7 @@ CommonLibSSE, fmt и spdlog встроены в DLL.
     "learnSpells": false,
     "reserveMana": false,
     "applyCostReductions": false,
-    "reservedBar": false,
+    "verboseLogging": false,
     "spells": {
         "000135A2": {
             "enabled": true,
@@ -164,9 +164,15 @@ CommonLibSSE, fmt и spdlog встроены в DLL.
   стоимость управляемого заклинания ровно в `drainAmount`; `true` оставляет
   игровой расчёт цены, поэтому ваши снижения стоимости (перки, снаряжение,
   эффекты) применяются поверх — отображаемая и списываемая цена может
-  отличаться от настроенной («ванильная» цена);
-- `reservedBar` — `true` рисует зарезервированную долю красным сегментом на
-  столбце маны (работает вместе с `reserveMana`).
+  отличаться от настроенной («ванильная» цена).
+- `verboseLogging` — `true` включает подробный отладочный лог. Плагин всегда
+  пишет в файл `Data\SKSE\logs\DSE_debug.log` записи уровня `info` и выше
+  (загрузка, ошибки, предупреждения); при включённом флаге добавляется уровень
+  `debug` — служебная информация по каждому касту (переопределения стоимости,
+  резерв маны, изменения магии). Файл ротационный: до 5 МБ на файл, хранится
+  3 файла (`.log`, `.1`, `.2`). Путь к логу показан в меню под переключателем
+  **«Подробное логирование отладки»**. Для обычной игры держите выключено —
+  при каждом касте лог растёт.
 
 ---
 
@@ -233,13 +239,24 @@ CommonLibSSE, fmt и spdlog встроены в DLL.
 
 - Windows, **Visual Studio 2022** (или новее) с нагрузкой «Разработка на C++»;
 - **CMake 3.22+** (входит в состав новых VS);
-- Доступ к сети (интернет) — сторонние зависимости не лежат в репозитории, а
-  подгружаются CMake-модулем `FetchContent` из готовых архивов GitHub (git-клиент
-  не нужен) при первой настройке:
-  - `CharmedBaryon/CommonLibSSE` (tag `v3.7.0`) — CommonLibSSE для Skyrim SE/AE;
-  - `fmtlib/fmt` (`11.1.4`), `gabime/spdlog` (`v1.15.2`), `nlohmann/json` (`v3.12.0`);
-  - `d99kris/rapidcsv` (`v9.09`) — однозаголовочная CSV-библиотека (требуется CommonLibSSE);
-  - `QTR-Modding/SKSE-Menu-Framework-3-API` — заголовки SKSE Menu Framework.
+- Сторонние зависимости не лежат в репозитории (иначе он раздувается на
+  десятки мегабайт) — CMake ждёт их в папках `deps/` и `extern/` рядом с
+  `CMakeLists.txt`. Скачайте один раз и разложите по местам (теги/версии
+  зафиксированы в `CMakeLists.txt`):
+  - `deps/fmt/` — исходники `fmtlib/fmt` `11.1.4`;
+  - `deps/spdlog/` — исходники `gabime/spdlog` `v1.15.2`;
+  - `deps/nlohmann/nlohmann/json.hpp` — amalgamated single-header
+    `nlohmann/json` `v3.12.0` (один файл `json.hpp`);
+  - `extern/CommonLibSSE-NG/` — `CharmedBaryon/CommonLibSSE` tag `v3.7.0`;
+  - `extern/rapidcsv/` — `d99kris/rapidcsv` `v9.09` (нужен файл `rapidcsv.h`;
+    требуется CommonLibSSE);
+  - `extern/skse-menu-framework-api/` — заголовки SKSE Menu Framework
+    (`QTR-Modding/SKSE-Menu-Framework-3-API`).
+
+  В `deps/` также лежат исходные архивы `fmt.zip` / `spdlog.zip` /
+  `nlohmann_json.zip` — сами загрузки с GitHub Releases, хранятся рядом для
+  удобства; CMake использует распакованные папки. После раскладки настройка
+  и сборка идут полностью офлайн.
 
 > **Рантайм-зависимости** (их CMake не скачивает — игрок ставит их сам, как моды):
 > **SKSE64**, **Address Library (versionlib)** и **SKSE Menu Framework** под вашу

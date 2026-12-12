@@ -71,13 +71,13 @@ public:
 private:
     CastHandler() = default;
 
+    // Edge-detected hotkey poll. The action (dispel) is gated on game state:
+    // it does not fire while Skyrim is not the foreground window or while a
+    // game menu is open / the game is paused. Binding capture is not gated —
+    // it runs from the plugin's own menu, an ImGui overlay inside the game
+    // window, which is neither a game menu nor affected by the focus gate.
     void PollHotkey();
     void Reconcile();
-
-    // LEGACY (unused since v1.2.6): manual per-cast charge for mode-B spells.
-    // Kept for reference only — the native cost override (SyncSpellCosts) is
-    // now the single deduction; calling this on top would double-charge.
-    bool ChargeManagedCast(std::uint32_t a_formID);
 
     // Per-frame pass for the "reserve mana" option: sums the configured costs
     // of active managed mode-B spells and clamps the player's magicka to
@@ -107,11 +107,6 @@ private:
 
     // Magicka reserved by active managed mode-B spells (see UpdateReserve).
     float m_reserved = 0.0f;
-
-    // LEGACY (unused since v1.2.6): debounce for the old manual charge. The
-    // game can raise TESSpellCastEvent more than once for a single cast, but
-    // the native cost override has no such problem.
-    std::unordered_map<std::uint32_t, std::chrono::steady_clock::time_point> m_lastChargeTime;
 
     // Previous frame's magicka value, used by the per-frame drop watcher in
     // UpdateReserve() to log every significant decrease (e.g. the game's own

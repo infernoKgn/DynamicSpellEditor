@@ -7,7 +7,15 @@
 
 #include "CastHandler.h"
 #include "Config.h"
+#include "Logging.h"
 #include "MenuUI.h"
+
+#include <spdlog/spdlog.h>
+
+// Fallback for builds that did not pass the version define from CMakeLists.
+#ifndef DSE_VERSION_STRING
+#define DSE_VERSION_STRING "unknown"
+#endif
 
 
 namespace {
@@ -155,6 +163,16 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 
     // Load any existing configuration.
     DSE::Config::GetSingleton()->Load();
+
+    // Rotating debug log for troubleshooting (see Logging.h). Initialized here,
+    // before any spdlog call; the verbose flag lives in the config file, so the
+    // setting survives restarts. The banner makes a user report matchable to
+    // the exact build and shows where the log lives.
+    DSE::Logging::Init(DSE::Config::GetSingleton()->IsVerboseLogging());
+    spdlog::info("DynamicSpellEditor {} loaded (SKSE plugin)", DSE_VERSION_STRING);
+    if (!DSE::Logging::LogFilePath().empty()) {
+        spdlog::info("debug log: {}", DSE::Logging::LogFilePath());
+    }
 
     // Enable the framework's Cyrillic / Chinese glyph ranges so the bundled
     // language fonts render (see EnsureFrameworkGlyphFlags).

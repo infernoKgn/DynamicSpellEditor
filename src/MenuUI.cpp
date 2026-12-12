@@ -28,6 +28,7 @@ class InputEvent;  // The menu framework's InputEventCallback takes RE::InputEve
 #include "CastHandler.h"
 #include "Config.h"
 #include "Lang.h"
+#include "Logging.h"
 #include "MenuUI.h"
 #include "SpellRegistry.h"
 
@@ -441,6 +442,22 @@ void __stdcall RenderSpellsMenu()
     }
     if (applyCostReductions) {
         ImGuiMCP::TextDisabled(Lang::T("applyCostReductionsHint").c_str());
+    }
+
+    // Global option: verbose debug logging (see Logging.h). Writes per-cast
+    // bookkeeping to the rotating log file for troubleshooting; off by default.
+    bool verboseLogging = config->IsVerboseLogging();
+    if (ImGuiMCP::Checkbox(Lang::T("verboseLogging").c_str(), &verboseLogging)) {
+        config->SetVerboseLogging(verboseLogging);
+        Logging::SetVerbose(verboseLogging);
+    }
+    if (verboseLogging) {
+        ImGuiMCP::TextDisabled(Lang::T("verboseLoggingHint").c_str());
+        if (!Logging::LogFilePath().empty()) {
+            // Show where the file actually is (the CWD-relative path may have
+            // failed and the DLL-relative one won).
+            ImGuiMCP::TextDisabled(fmt::format("  {}", Logging::LogFilePath()).c_str());
+        }
     }
 
     ImGuiMCP::Separator();

@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(DynamicSpellEditor
-    VERSION 1.3.0
+    VERSION 1.3.2
     DESCRIPTION "In-game configurator for modded spells (SKSE SE/AE)"
-    LANGUAGES CXX
+    LANGUAGES CXX RC
 )
 
 # ----------------------------------------------------------------------------
@@ -25,13 +25,15 @@ endif()
 # ----------------------------------------------------------------------------
 # Dependencies via FetchContent
 # ----------------------------------------------------------------------------
-# The third-party sources are NOT vendored in this repository; they are fetched
-# from GitHub at configure time. We use URL= (release archives) rather than
-# GIT_REPOSITORY so the build needs only network access, not a git client.
-# Versions are pinned to release tags / commit archives so the build is
-# reproducible.
 include(FetchContent)
 set(FETCHCONTENT_QUIET OFF)
+set(FETCHCONTENT_UPDATES_DISCONNECTED ON)
+
+# Vendored sources: point FetchContent at the already-extracted trees under
+# deps/ so no network access is needed at configure time. The URL= below is a
+# local fallback should the source-dir override ever be ignored.
+set(FETCHCONTENT_SOURCE_DIR_FMT    "${CMAKE_CURRENT_SOURCE_DIR}/deps/fmt")
+set(FETCHCONTENT_SOURCE_DIR_SPDLOG "${CMAKE_CURRENT_SOURCE_DIR}/deps/spdlog")
 
 # CommonLibSSE does `find_package(fmt CONFIG REQUIRED)` / `find_package(spdlog
 # CONFIG REQUIRED)`. We provide minimal stub config packages so those calls
@@ -45,7 +47,7 @@ file(WRITE "${DSE_DEPS_DIR}/fmtConfig.cmake" "set(fmt_FOUND TRUE)\n")
 set(fmt_DIR "${DSE_DEPS_DIR}" CACHE PATH "stub fmt config" FORCE)
 FetchContent_Declare(
     fmt
-    URL https://github.com/fmtlib/fmt/archive/refs/tags/11.1.4.zip
+    URL "${CMAKE_CURRENT_SOURCE_DIR}/deps/fmt.zip"
 )
 set(FMT_INSTALL OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(fmt)
@@ -57,40 +59,25 @@ file(WRITE "${DSE_DEPS_DIR}/spdlogConfig.cmake" "set(spdlog_FOUND TRUE)\n")
 set(spdlog_DIR "${DSE_DEPS_DIR}" CACHE PATH "stub spdlog config" FORCE)
 FetchContent_Declare(
     spdlog
-    URL https://github.com/gabime/spdlog/archive/refs/tags/v1.15.2.zip
+    URL "${CMAKE_CURRENT_SOURCE_DIR}/deps/spdlog.zip"
 )
 FetchContent_MakeAvailable(spdlog)
 
-# --- nlohmann json (single-header; used for config.json) ---
-set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
-set(JSON_Install OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(
-    nlohmann_json
-    URL https://github.com/nlohmann/json/archive/refs/tags/v3.12.0.zip
+# --- nlohmann json (single-header, vendored locally; used for config.json) ---
+# deps/nlohmann/nlohmann/json.hpp is the amalgamated single-header release, so
+# an INTERFACE target with that include root is all that's needed.
+add_library(nlohmann_json INTERFACE)
+add_library(nlohmann_json::nlohmann_json ALIAS nlohmann_json)
+target_include_directories(nlohmann_json INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/deps/nlohmann"
 )
-FetchContent_MakeAvailable(nlohmann_json)
 
 # Include dirs CommonLibSSE's CMakeLists consumes directly as PRIVATE includes.
-set(fmt_INCLUDE_DIRS "${fmt_SOURCE_DIR}/include")
-set(spdlog_INCLUDE_DIRS "${spdlog_SOURCE_DIR}/include")
-
-# ----------------------------------------------------------------------------
-# rapidcsv (d99kris) — single-header CSV library referenced by CommonLibSSE
-# (REL/Relocation.h). Fetched and pre-seeded so CommonLibSSE's
-# find_path(RAPIDCSV_INCLUDE_DIRS) reuses it instead of failing with NOTFOUND.
-# ----------------------------------------------------------------------------
-FetchContent_Declare(
-    rapidcsv
-    URL https://github.com/d99kris/rapidcsv/archive/refs/tags/v9.09.zip
-)
-FetchContent_Populate(rapidcsv)
-FetchContent_GetProperties(rapidcsv SOURCE_DIR DSE_RAPIDCSV_DIR)
-if(EXISTS "${DSE_RAPIDCSV_DIR}/src/rapidcsv.h")
-    set(_dse_rapidcsv_inc "${DSE_RAPIDCSV_DIR}/src")
-else()
-    set(_dse_rapidcsv_inc "${DSE_RAPIDCSV_DIR}")
-endif()
-set(RAPIDCSV_INCLUDE_DIRS "${_dse_rapidcsv_inc}"
+set(fmt_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/deps/fmt/include")
+set(spdlog_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/deps/spdlog/include")
+# Pre-seed the cache so CommonLibSSE's find_path(RAPIDCSV_INCLUDE_DIRS) reuses
+# it; rapidcsv.h lives in extern/rapidcsv, which find_path would not search.
+set(RAPIDCSV_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/extern/rapidcsv"
     CACHE PATH "Directory containing rapidcsv.h" FORCE)
 
 # ----------------------------------------------------------------------------
@@ -101,52 +88,24 @@ set(ENABLE_SKYRIM_SE OFF CACHE BOOL "" FORCE)
 set(ENABLE_SKYRIM_VR OFF CACHE BOOL "" FORCE)
 set(SKSE_SUPPORT_XBYAK OFF CACHE BOOL "" FORCE)
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(
-    CommonLibSSE
-    URL https://github.com/CharmedBaryon/CommonLibSSE/archive/refs/tags/v3.7.0.zip
-)
-FetchContent_Populate(CommonLibSSE)
-FetchContent_GetProperties(CommonLibSSE SOURCE_DIR DSE_CLSSE_DIR)
-
-# Workaround for a CommonLibSSE v3.7.0 bug: cmake/CommonLibSSE.cmake uses an
-# unquoted  list(LENGTH ${ADD_COMMONLIBSSE_PLUGIN_COMPATIBLE_RUNTIMES} ...)  in
-# add_commonlibsse_plugin(), which fails on newer CMake when COMPATIBLE_RUNTIMES
-# is a list. Quote the variable (the same fix applied in downstream forks).
-# Idempotent: if the file is already patched the search string no longer matches.
-set(_dse_clsse_cmake "${DSE_CLSSE_DIR}/cmake/CommonLibSSE.cmake")
-file(READ "${_dse_clsse_cmake}" _dse_clsse_content)
-string(REPLACE
-    [=[list(LENGTH ${ADD_COMMONLIBSSE_PLUGIN_COMPATIBLE_RUNTIMES} commonlibsse_plugin_compatibility_count)]=]
-    [=[list(LENGTH "${ADD_COMMONLIBSSE_PLUGIN_COMPATIBLE_RUNTIMES}" commonlibsse_plugin_compatibility_count)]=]
-    _dse_clsse_content "${_dse_clsse_content}")
-file(WRITE "${_dse_clsse_cmake}" "${_dse_clsse_content}")
-
-add_subdirectory("${DSE_CLSSE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_commonlibsse" EXCLUDE_FROM_ALL)
+add_subdirectory(extern/CommonLibSSE-NG EXCLUDE_FROM_ALL)
 
 # CommonLibSSE's install(EXPORT) requires its PUBLIC dependencies to belong to an
-# export set. fmt and spdlog are real targets built above; register them in the
-# export set so the generate step validates cleanly. We build in-tree and never
+# export set. fmt and spdlog are real targets built above; Version.lib is a plain
+# SDK library (not a CMake target) and is therefore exempt. Register fmt/spdlog in
+# the export set so the generate step validates cleanly. We build in-tree and never
 # actually install CommonLibSSE, so this only affects generate-time validation.
 install(TARGETS fmt spdlog EXPORT CommonLibSSE-targets)
-
-include("${DSE_CLSSE_DIR}/cmake/CommonLibSSE.cmake")
-
-# ----------------------------------------------------------------------------
-# SKSE Menu Framework API (header-only; provides SKSEMenuFramework.h)
-# ----------------------------------------------------------------------------
-FetchContent_Declare(
-    skse_menu_framework_api
-    URL https://github.com/QTR-Modding/SKSE-Menu-Framework-3-API/archive/1dcb70179076aae4ab626f43c5baab2735ca5877.zip
-)
-FetchContent_Populate(skse_menu_framework_api)
-FetchContent_GetProperties(skse_menu_framework_api SOURCE_DIR DSE_MF_API_DIR)
 
 # ----------------------------------------------------------------------------
 # Plugin
 # ----------------------------------------------------------------------------
+include("${CMAKE_CURRENT_SOURCE_DIR}/extern/CommonLibSSE-NG/cmake/CommonLibSSE.cmake")
+
 set(DSE_SOURCES
     src/Config.cpp
     src/Lang.cpp
+    src/Logging.cpp
     src/SpellRegistry.cpp
     src/CastHandler.cpp
     src/MenuUI.cpp
@@ -156,18 +115,22 @@ set(DSE_SOURCES
 add_commonlibsse_plugin(DynamicSpellEditor
     NAME "DynamicSpellEditor"
     AUTHOR "DynamicSpellEditor"
-    VERSION 1.3.0
+    # No explicit VERSION: add_commonlibsse_plugin falls back to PROJECT_VERSION,
+    # so the SKSE-reported plugin version always tracks the project version (the
+    # old explicit "VERSION 1.2.0" here had drifted out of sync with it).
     # AE runtimes. Add more here if you need other versions.
     COMPATIBLE_RUNTIMES 1.6.640 1.6.1130 1.6.1132 1.6.1170 1.6.1179
+    # Minimum SKSE version in the manifest. 2.2.3 is the oldest SKSE that
+    # supports the oldest declared runtime (1.6.640); without this the plugin
+    # could load on any SKSE version, including ones lacking the API it uses.
+    MINIMUM_SKSE_VERSION "2.2.3"
     SOURCES ${DSE_SOURCES}
 )
 
 target_include_directories(DynamicSpellEditor PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${DSE_MF_API_DIR}"
-    # REL/Relocation.h (pulled in via SKSE.h) includes <rapidcsv.h>; CommonLibSSE
-    # only adds it as a PRIVATE include, so the plugin needs it too.
-    "${RAPIDCSV_INCLUDE_DIRS}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/extern/rapidcsv"
+    "${CMAKE_CURRENT_SOURCE_DIR}/extern/skse-menu-framework-api"
 )
 
 # Match SKSE Menu Framework's own build flags: the framework's fat header pulls
@@ -179,11 +142,30 @@ target_compile_definitions(DynamicSpellEditor PRIVATE
     _UNICODE
 )
 
+# Plugin version as a string macro, used by the startup log banner in
+# DLLMain.cpp so it can never drift away from the project version above.
+target_compile_definitions(DynamicSpellEditor PRIVATE
+    DSE_VERSION_STRING="${PROJECT_VERSION}"
+)
+
+# Embed a Windows version resource (the DLL's file properties) generated from
+# the project version. add_commonlibsse_plugin's VERSION only sets the
+# SKSE-reported plugin version; without this the DLL showed no version
+# information at all.
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/version.rc.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/version.rc"
+    @ONLY
+)
+target_sources(DynamicSpellEditor PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/version.rc"
+)
+
 target_link_libraries(DynamicSpellEditor PRIVATE
     nlohmann_json::nlohmann_json
     fmt::fmt
     spdlog::spdlog
-    user32   # GetAsyncKeyState — reset-hotkey polling
+    user32   # GetAsyncKeyState / GetForegroundWindow — reset-hotkey polling
 )
 
 # The auto-generated __<target>Plugin.cpp uses the `sv` literal at global
