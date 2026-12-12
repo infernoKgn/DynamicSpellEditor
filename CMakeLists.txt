@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(DynamicSpellEditor
-    VERSION 1.3.2
+    VERSION 1.3.3
     DESCRIPTION "In-game configurator for modded spells (SKSE SE/AE)"
     LANGUAGES CXX RC
 )

@@ -189,37 +189,14 @@ void CastHandler::PollHotkey()
     }
     const bool down = IsKeyDown(vk);
 
-    // Gate the action on game state. GetAsyncKeyState reads the physical
-    // keyboard no matter which window has focus, so without this gate a press
-    // would dispel even while another application is in front or a game menu
-    // is open (the menu consumes keys itself; dispelling behind the pause menu
-    // or on the title screen would surprise the player). The plugin's own menu
-    // is an ImGui overlay inside the game window, so it neither counts as a
-    // game menu nor blocks the gate — and capture (handled above) is ungated.
-    // Focus is decided by process id, not by handle comparison:
-    // GetModuleHandle() returns an HINSTANCE (the EXE's base address) while
-    // GetForegroundWindow() returns an HWND — different handle spaces that can
-    // never be equal, so the old direct comparison gated the hotkey off
-    // forever (the 1.3.2 regression this replaces).
-    HWND fgWindow = GetForegroundWindow();
-    DWORD fgPid = 0;
-    if (fgWindow) {
-        GetWindowThreadProcessId(fgWindow, &fgPid);
-    }
-    const bool gameInFocus = fgWindow != nullptr && fgPid == GetCurrentProcessId();
-    bool gameMenuOpen = false;
-    if (auto* ui = RE::UI::GetSingleton()) {
-        gameMenuOpen = ui->GameIsPaused() || ui->IsShowingMenus();
-    }
-    if (!gameInFocus || gameMenuOpen) {
-        // Swallow presses that happen while gated and keep the edge detector
-        // synced, so a key held through the gate does not fire the moment the
-        // gate lifts.
-        m_hotkeyWasDown = down;
-        return;
-    }
-
+    // No focus/menu gating (1.3.3): every press fires the reset, exactly like
+    // v1.3.0. The 1.3.2 gate ("game window in focus, no game menu") was meant
+    // to avoid surprise dispels while alt-tabbed, but it silently killed the
+    // hotkey in real playtesting — a dead reset key is far worse than a dispel
+    // behind a menu. Every press is logged instead, so the debug log shows
+    // exactly what the key did and why nothing happened.
     if (down && !m_hotkeyWasDown) {
+        spdlog::info("reset hotkey pressed (vk={})", vk);
         DispelAllSpells();
     }
     m_hotkeyWasDown = down;

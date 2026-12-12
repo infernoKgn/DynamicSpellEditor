@@ -71,11 +71,9 @@ public:
 private:
     CastHandler() = default;
 
-    // Edge-detected hotkey poll. The action (dispel) is gated on game state:
-    // it does not fire while Skyrim is not the foreground window or while a
-    // game menu is open / the game is paused. Binding capture is not gated —
-    // it runs from the plugin's own menu, an ImGui overlay inside the game
-    // window, which is neither a game menu nor affected by the focus gate.
+    // Edge-detected hotkey poll: every press fires the reset unconditionally
+    // (1.3.3 removed the focus/menu gate that silently killed the hotkey), and
+    // every press is logged. Binding capture swallows the key that completes it.
     void PollHotkey();
     void Reconcile();
 
