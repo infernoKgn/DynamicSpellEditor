@@ -196,8 +196,17 @@ void CastHandler::PollHotkey()
     // or on the title screen would surprise the player). The plugin's own menu
     // is an ImGui overlay inside the game window, so it neither counts as a
     // game menu nor blocks the gate — and capture (handled above) is ungated.
-    const bool gameInFocus =
-        reinterpret_cast<HWND>(GetModuleHandle(nullptr)) == GetForegroundWindow();
+    // Focus is decided by process id, not by handle comparison:
+    // GetModuleHandle() returns an HINSTANCE (the EXE's base address) while
+    // GetForegroundWindow() returns an HWND — different handle spaces that can
+    // never be equal, so the old direct comparison gated the hotkey off
+    // forever (the 1.3.2 regression this replaces).
+    HWND fgWindow = GetForegroundWindow();
+    DWORD fgPid = 0;
+    if (fgWindow) {
+        GetWindowThreadProcessId(fgWindow, &fgPid);
+    }
+    const bool gameInFocus = fgWindow != nullptr && fgPid == GetCurrentProcessId();
     bool gameMenuOpen = false;
     if (auto* ui = RE::UI::GetSingleton()) {
         gameMenuOpen = ui->GameIsPaused() || ui->IsShowingMenus();
